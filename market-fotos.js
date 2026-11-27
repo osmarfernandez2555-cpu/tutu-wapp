@@ -74,8 +74,17 @@ module.exports = function (app, cfg) {
     }
     return fotos;
   }
+  // Todos los campos donde Evolution puede guardar el teléfono (con el formato nuevo @lid de WhatsApp
+  // el remoteJid ya no es el número, y el teléfono viene en remoteJidAlt / senderPn)
+  function telefonosDe(m) {
+    const k = m.key || {};
+    return [k.remoteJid, k.remoteJidAlt, k.senderPn, k.participant, k.participantAlt, m.remoteJidAlt, m.senderPn]
+      .filter(x => x && !/@g\.us$/.test(x))
+      .map(x => String(x).split('@')[0].split(':')[0].replace(/\D/g, ''))
+      .filter(x => x.length >= 10);
+  }
   async function correr(soloTel) {
-    importacion = { estado: 'buscando autos', instancia: EVO_INSTANCE, inicio: new Date().toISOString(), autos: 0, revisados: 0, fotos_ok: 0, repetidas: 0, sin_archivo: 0, errores: [], por_auto: [] };
+    importacion = { estado: 'buscando autos', instancia: EVO_INSTANCE, inicio: new Date().toISOString(), autos: 0, autos_con_fotos: 0, imagenes_revisadas: 0, imagenes_sin_telefono: 0, fotos_ok: 0, repetidas: 0, sin_archivo: 0, errores: [], por_auto: [] };
     try {
       let tels;
       if (soloTel) tels = [String(soloTel).replace(/\D/g, '')];
@@ -87,30 +96,51 @@ module.exports = function (app, cfg) {
           .map(a => String(a.telefono).replace(/\D/g, '')))];
       }
       importacion.autos = tels.length;
+      const porDiez = {}, porCompleto = {};
+      for (const t of tels) { porDiez[t.slice(-10)] = t; porCompleto[t] = t; } // porCompleto: autos cargados con el número interno @lid
+      const fotos = {}; // tel -> [mensajes]
+
+      // Recorre todas las fotos guardadas en Evolution (de a 100) y las reparte por teléfono
+      importacion.estado = 'revisando fotos de Evolution';
+      for (let page = 1; page <= 400; page++) {
+        const r = await fetch(`${EVO_URL}/chat/findMessages/${EVO_INSTANCE}`, {
+          method: 'POST', headers: evoHeaders,
+          body: JSON.stringify({ where: { messageType: 'imageMessage' }, page, offset: 100 })
+        });
+        if (!r.ok) throw new Error('Evolution findMessages ' + r.status + ' ' + (await r.text()).slice(0, 160));
+        const d = await r.json();
+        const recs = Array.isArray(d) ? d : (d.messages?.records || d.records || []);
+        for (const m of recs) {
+          if (!m?.message?.imageMessage || m.key?.fromMe) continue;
+          importacion.imagenes_revisadas++;
+          const ts = telefonosDe(m);
+          if (!ts.length) { importacion.imagenes_sin_telefono++; continue; }
+          const t = ts.map(x => porCompleto[x] || porDiez[x.slice(-10)]).find(Boolean);
+          if (t) (fotos[t] = fotos[t] || []).push(m);
+        }
+        const pages = d.messages?.pages || 1;
+        if (page >= pages || !recs.length) break;
+      }
+
       importacion.estado = 'importando';
       for (const tel of tels) {
-        const fila = { tel: tapar(tel), encontradas: 0, subidas: 0 };
-        try {
-          const msgs = await mensajesConFoto(tel);
-          fila.encontradas = msgs.length;
-          for (const m of msgs.slice(-15)) {
-            const res = await subirFoto(m, tel);
-            if (res === 'ok') { importacion.fotos_ok++; fila.subidas++; }
-            else if (res === 'repetida') importacion.repetidas++;
-            else if (res === 'sin_archivo') importacion.sin_archivo++;
-            else if (res && res !== 'tope') {
-              importacion.errores.push(`${fila.tel}: ${res}`);
-              if (/MARKET_KEY|Clave/.test(res)) { importacion.estado = 'cortada: ' + res; return; }
-            }
-            await new Promise(r => setTimeout(r, 400));
+        const msgs = fotos[tel] || [];
+        const fila = { tel: tapar(tel), encontradas: msgs.length, subidas: 0 };
+        if (msgs.length) importacion.autos_con_fotos++;
+        for (const m of msgs.slice(-15)) {
+          const res = await subirFoto(m, tel);
+          if (res === 'ok') { importacion.fotos_ok++; fila.subidas++; }
+          else if (res === 'repetida') importacion.repetidas++;
+          else if (res === 'sin_archivo') importacion.sin_archivo++;
+          else if (res && res !== 'tope') {
+            importacion.errores.push(`${fila.tel}: ${res}`);
+            if (/MARKET_KEY|Clave/.test(res)) { importacion.estado = 'cortada: ' + res; return; }
           }
-        } catch (e) {
-          importacion.errores.push(`${fila.tel}: ${e.message}`);
-          if (/findMessages 40[14]/.test(e.message) && importacion.revisados === 0) { importacion.estado = 'cortada: Evolution no deja leer el historial (ver errores y /admin/diag-evolution)'; return; }
+          await new Promise(r => setTimeout(r, 400));
         }
         importacion.por_auto.push(fila);
-        importacion.revisados++;
       }
+      importacion.por_auto.sort((a, b) => b.encontradas - a.encontradas);
       importacion.estado = 'terminada';
     } catch (e) { importacion.estado = 'error: ' + e.message; }
     finally { importacion.fin = new Date().toISOString(); }
@@ -143,6 +173,17 @@ module.exports = function (app, cfg) {
     const msgs = await llamar('POST', `/chat/findMessages/${EVO_INSTANCE}`, { where: {}, page: 1, offset: 1 });
     const total = msgs.json && (msgs.json.messages?.total ?? (Array.isArray(msgs.json) ? msgs.json.length : undefined));
     out.findMessages = { status: msgs.status, mensajes_guardados: total, respuesta: msgs.status === 200 ? undefined : msgs.texto.slice(0, 300) };
+    // Cómo vienen guardadas las fotos (números tapados): sirve para ver si usan @lid
+    const img = await llamar('POST', `/chat/findMessages/${EVO_INSTANCE}`, { where: { messageType: 'imageMessage' }, page: 1, offset: 5 });
+    const recs = img.json ? (Array.isArray(img.json) ? img.json : (img.json.messages?.records || [])) : [];
+    const tapa = v => typeof v === 'string' ? v.replace(/\d(?=\d{4})/g, '•') : v;
+    out.fotos_guardadas = img.json?.messages?.total;
+    out.muestra_claves = recs.slice(0, 5).map(m => {
+      const k = m.key || {}, o = {};
+      for (const c of ['remoteJid', 'remoteJidAlt', 'senderPn', 'participant', 'participantAlt', 'fromMe', 'addressingMode']) if (k[c] !== undefined) o[c] = tapa(k[c]);
+      o.tipo = m.messageType; o.es_foto = !!m.message?.imageMessage;
+      return o;
+    });
     res.json(out);
   });
 
