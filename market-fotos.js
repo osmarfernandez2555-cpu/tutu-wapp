@@ -99,6 +99,7 @@ module.exports = function (app, cfg) {
       const porDiez = {}, porCompleto = {};
       for (const t of tels) { porDiez[t.slice(-10)] = t; porCompleto[t] = t; } // porCompleto: autos cargados con el número interno @lid
       const fotos = {}; // tel -> [mensajes]
+      const todas = [], lidATel = {};
 
       // Recorre todas las fotos guardadas en Evolution (de a 100) y las reparte por teléfono
       importacion.estado = 'revisando fotos de Evolution';
@@ -113,13 +114,24 @@ module.exports = function (app, cfg) {
         for (const m of recs) {
           if (!m?.message?.imageMessage || m.key?.fromMe) continue;
           importacion.imagenes_revisadas++;
-          const ts = telefonosDe(m);
-          if (!ts.length) { importacion.imagenes_sin_telefono++; continue; }
-          const t = ts.map(x => porCompleto[x] || porDiez[x.slice(-10)]).find(Boolean);
-          if (t) (fotos[t] = fotos[t] || []).push(m);
+          todas.push(m);
+          // Aprende qué teléfono corresponde a cada número interno @lid
+          const lid = /@lid$/.test(m.key?.remoteJid || '') ? m.key.remoteJid : null;
+          const tel = [m.key?.remoteJidAlt, m.key?.senderPn].find(x => x && /@s\.whatsapp\.net$/.test(x));
+          if (lid && tel) lidATel[lid] = tel;
         }
         const pages = d.messages?.pages || 1;
         if (page >= pages || !recs.length) break;
+      }
+
+      // Reparte las fotos por auto (las fotos de un chat @lid sin teléfono usan el que se aprendió de otra foto del mismo chat)
+      for (const m of todas) {
+        const lid = m.key?.remoteJid;
+        const extra = lidATel[lid] ? [lidATel[lid].split('@')[0].replace(/\D/g, '')] : [];
+        const ts = [...telefonosDe(m), ...extra];
+        const t = ts.map(x => porCompleto[x] || porDiez[x.slice(-10)]).find(Boolean);
+        if (t) (fotos[t] = fotos[t] || []).push(m);
+        else if (/@lid$/.test(lid || '') && !lidATel[lid]) importacion.imagenes_sin_telefono++;
       }
 
       importacion.estado = 'importando';
