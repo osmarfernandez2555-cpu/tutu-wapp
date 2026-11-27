@@ -162,6 +162,9 @@ function datosDeOrigen(body) {
 
 // ── Envío automático al stock de Ruthina cuando cierra una conversación de venta
 const RUTHINA_URL = process.env.RUTHINA_URL || 'https://compara-conejo-production.up.railway.app';
+
+// Fotos que mandan los clientes al WhatsApp de venta -> Tutu Market (ver market-fotos.js)
+const marketFotos = require('./market-fotos')(app, { EVO_URL: EVO_URL2, EVO_APIKEY: EVO_APIKEY2, EVO_INSTANCE: EVO_INSTANCE2, RUTHINA_URL, ADMIN_TOKEN });
 // Filtra placeholders que a veces se cuelan si el modelo copia el formato de ejemplo
 // en vez de completar el dato real (p.ej. "X", "si/no", "n/a"). Sin esto, si pasa,
 // Ruthina terminaría guardando literalmente "X" como si fuera el nombre del cliente.
@@ -694,6 +697,9 @@ app.post('/webhook/venta', async (req, res) => {
     if (!esImagen && !esAudio && (!contenido || contenido.length > 2000)) return;
     const tel = msg.key.remoteJid.replace('@s.whatsapp.net','').replace('@c.us','').replace(/[^0-9]/g,'').replace(/^54/,'');
     if (!tel || tel.length < 8) return;
+
+    // Toda foto va al Tutu Market, aunque la charla esté cerrada (no frena la respuesta del bot)
+    if (esImagen) marketFotos.subirFoto(msg, tel);
 
     // Si la conversacion de venta ya fue cerrada, ignorar (esto faltaba del todo antes)
     if (!esNumeroDePrueba(tel) && estaCerradaDB(tel, 'venta')) {
