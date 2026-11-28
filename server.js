@@ -569,6 +569,7 @@ async function enviarRespuestaBot(canal, respuesta, viaAudio, enviarTexto, baseU
 // ── WEBHOOK — mensajes entrantes de Evolution API ─────────────────────────────
 app.post('/webhook/evolution', async (req, res) => {
   res.sendStatus(200); // responder rapido
+  if (String(process.env.COMPRA_BOT || '').toLowerCase() === 'off') return; // este número ya no se usa: atiende ARA en el número único
   try {
     const body = req.body;
     if (!body || body.event !== 'messages.upsert') return;
@@ -682,6 +683,7 @@ app.post('/webhook/evolution', async (req, res) => {
 // ── Webhook Bot de VENTA ─────────────────────────────────────────────────────
 app.post('/webhook/venta', async (req, res) => {
   res.sendStatus(200);
+  if (String(process.env.VENTA_BOT || '').toLowerCase() === 'off') return; // el número de consignas lo atiende ARA en el CRM
   try {
     const body = req.body;
     if (!body || body.event !== 'messages.upsert') return;
